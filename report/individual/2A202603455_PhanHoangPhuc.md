@@ -4,7 +4,7 @@
 
 - Họ và tên: Phan Hoàng Phúc
 - MSSV: 2A202603455 (lớp L3A)
-- Link repo và commit code đã chạy: repo cá nhân trên GitHub (`PhanHoangPhuc04`); code chạy ra log ở commit `793235f` (code `lab/src/` không đổi từ `2c7f9aa`), log lưu ở commit kế tiếp.
+- Link repo và commit code đã chạy: https://github.com/PhanHoangPhuc04/K5-L3A-Track3-Day18-PhanHoangPhuc-2A202603455-MemorySystems4Agent; code chạy ra log ở commit `793235f` (code `lab/src/` không đổi từ `2c7f9aa`), log lưu ở commit kế tiếp.
 - Môi trường: macOS 15.7.7 (arm64), Python 3.13.15, venv chỉ cài bộ offline (`pytest 8.4.2`, `python-dotenv 1.0.1`, `tabulate 0.9.0`).
 
 ```bash
