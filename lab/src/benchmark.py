@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+import argparse
+import dataclasses
+import json
+import tempfile
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -7,6 +12,17 @@ from typing import Any
 from agent_advanced import AdvancedAgent
 from agent_baseline import BaselineAgent
 from config import load_config
+
+COLUMNS = (
+    "Agent",
+    "Agent tokens only",
+    "Prompt tokens processed",
+    "Cross-session recall",
+    "Response quality",
+    "Memory growth (bytes)",
+    "Compactions",
+)
+_HEDGES = ("chưa có thông tin", "không biết", "chưa đủ thông tin", "không rõ")
 
 
 @dataclass
@@ -21,73 +37,156 @@ class BenchmarkRow:
 
 
 def load_conversations(path: Path) -> list[dict[str, Any]]:
-    """TODO CP4: read JSON conversations from disk."""
+    with Path(path).open("r", encoding="utf-8") as handle:
+        data = json.load(handle)
+    if not isinstance(data, list):
+        raise ValueError(f"{path}: dataset phải là list conversation")
+    for conv in data:
+        missing = {"id", "user_id", "turns", "recall_questions"} - set(conv)
+        if missing:
+            raise ValueError(f"{path}: conversation thiếu field {sorted(missing)}")
+    return data
 
-    raise NotImplementedError
+
+def _norm(text: str) -> str:
+    return unicodedata.normalize("NFC", text or "").casefold()
 
 
 def recall_points(answer: str, expected: list[str]) -> float:
-    """TODO CP4: return 0 / 0.5 / 1 depending on how many expected facts appear."""
+    """Đủ mọi chuỗi kỳ vọng = 1, có một phần = 0.5, không có (hoặc expected rỗng) = 0."""
 
-    raise NotImplementedError
+    if not expected:
+        return 0
+    answer_n = _norm(answer)
+    hits = sum(1 for item in expected if _norm(item) in answer_n)
+    if hits == len(expected):
+        return 1
+    return 0.5 if hits else 0
 
 
 def heuristic_quality(answer: str, expected: list[str]) -> float:
-    """TODO CP4: add a lightweight quality score for offline mode."""
+    """Heuristic 0–5 (không phải đánh giá ngữ nghĩa của model thật).
 
-    raise NotImplementedError
+    quality = 3 × recall_points + 1 (ngắn gọn: 1–60 từ) + 1 (không rào đón kiểu "chưa có thông tin").
+    Câu trả lời rỗng = 0.
+    """
+
+    text = (answer or "").strip()
+    if not text:
+        return 0.0
+    score = 3 * recall_points(text, expected)
+    if len(text.split()) <= 60:
+        score += 1
+    if not any(h in _norm(text) for h in _HEDGES):
+        score += 1
+    return float(max(0.0, min(5.0, score)))
 
 
 def run_agent_benchmark(agent_name: str, agent, conversations: list[dict[str, Any]], config) -> BenchmarkRow:
-    """TODO CP4: evaluate one agent over many conversations.
+    """Chạy một agent qua mọi conversation theo giao thức thống nhất (docs/contracts.md)."""
 
-    Pseudocode:
-    1. For each conversation: feed its turns, then immediately ask its recall questions.
-    2. Track `agent tokens only`.
-    3. Track `prompt tokens processed`.
-    4. Give EVERY recall question its own fresh thread. Include those turns in token totals.
-    5. Compute average recall and quality.
-    6. Record memory file growth and compaction count.
-    """
+    users = sorted({str(conv["user_id"]) for conv in conversations})
+    size_before = {user: agent.memory_file_size(user) for user in users}
+    threads: list[str] = []
+    recalls: list[float] = []
+    qualities: list[float] = []
 
-    raise NotImplementedError
+    for conv in conversations:
+        user, conv_id = str(conv["user_id"]), str(conv["id"])
+        train_thread = f"{conv_id}::train"
+        threads.append(train_thread)
+        for turn in conv["turns"]:
+            agent.reply(user, train_thread, turn)
+        # Recall ngay sau conversation; mỗi câu một thread mới chưa có message.
+        for index, item in enumerate(conv["recall_questions"], start=1):
+            recall_thread = f"{conv_id}::recall-{index}"
+            threads.append(recall_thread)
+            answer = str(agent.reply(user, recall_thread, str(item["question"]))["response"])
+            expected = list(item.get("expected_contains", []))  # chỉ hàm chấm dùng expected
+            recalls.append(recall_points(answer, expected))
+            qualities.append(heuristic_quality(answer, expected))
+
+    growth = sum(agent.memory_file_size(user) - size_before[user] for user in users)
+    return BenchmarkRow(
+        agent_name=agent_name,
+        agent_tokens_only=sum(agent.token_usage(t) for t in threads),
+        prompt_tokens_processed=sum(agent.prompt_token_usage(t) for t in threads),
+        recall_score=round(sum(recalls) / len(recalls), 4) if recalls else 0.0,
+        response_quality=round(sum(qualities) / len(qualities), 4) if qualities else 0.0,
+        memory_growth_bytes=growth,
+        compactions=sum(agent.compaction_count(t) for t in threads),
+    )
 
 
 def format_rows(rows: list[BenchmarkRow]) -> str:
-    """TODO CP4: print a markdown table or tabulated output."""
+    table = [
+        (
+            row.agent_name,
+            row.agent_tokens_only,
+            row.prompt_tokens_processed,
+            f"{row.recall_score:.4f}",
+            f"{row.response_quality:.4f}",
+            row.memory_growth_bytes,
+            row.compactions,
+        )
+        for row in rows
+    ]
+    try:
+        from tabulate import tabulate
 
-    raise NotImplementedError
+        return tabulate(table, headers=COLUMNS, tablefmt="github")
+    except ImportError:  # pragma: no cover - tabulate có trong requirements
+        lines = ["| " + " | ".join(COLUMNS) + " |", "|" + "---|" * len(COLUMNS)]
+        lines += ["| " + " | ".join(str(c) for c in r) + " |" for r in table]
+        return "\n".join(lines)
 
 
-def main() -> None:
-    """TODO CP4: run both benchmark suites.
+def _suite_stats(conversations: list[dict[str, Any]]) -> str:
+    turns = sum(len(c["turns"]) for c in conversations)
+    questions = sum(len(c["recall_questions"]) for c in conversations)
+    return f"{len(conversations)} conversation, {turns} lượt, {questions} câu recall"
 
-    Required benchmark sections:
-    - Standard benchmark from `lab/raw-data/conversations.json`
-    - Long-context stress benchmark from `lab/raw-data/advanced_long_context.json`
 
-    Compare:
-    - Baseline
-    - Advanced
+def run_suite(title: str, conversations: list[dict[str, Any]], base_config, live: bool = False) -> list[BenchmarkRow]:
+    """Mỗi suite: state tạm mới, agent mới, cùng input/thứ tự cho Baseline và Advanced."""
 
-    Keep the same output columns as listed in README.md:
-    - Agent tokens only
-    - Prompt tokens processed
-    - Cross-session recall
-    - Response quality
-    - Memory growth (bytes)
-    - Compactions
-    """
+    rows = []
+    for name, cls in (("Baseline", BaselineAgent), ("Advanced", AdvancedAgent)):
+        with tempfile.TemporaryDirectory(prefix="day18-bench-") as tmp:
+            suite_config = dataclasses.replace(base_config, state_dir=Path(tmp))
+            agent = cls(suite_config, force_offline=not live)
+            rows.append(run_agent_benchmark(name, agent, conversations, suite_config))
+    print(f"## {title} ({_suite_stats(conversations)})\n")
+    print(format_rows(rows))
+    print()
+    return rows
 
-    config = load_config(Path(__file__).resolve().parents[2])
 
-    # TODO CP4:
-    # - load both datasets from root/lab/raw-data
-    # - use tempfile.TemporaryDirectory and dataclasses.replace for isolated suite state
-    # - initialize baseline and advanced agents with force_offline=True
-    # - run benchmarks
-    # - print comparison tables
-    raise NotImplementedError
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Day18 memory benchmark")
+    parser.add_argument("--live", action="store_true", help="bonus B3: gọi LLM thật theo .env (mặc định offline)")
+    args = parser.parse_args(argv)
+
+    root = Path(__file__).resolve().parents[2]
+    config = load_config(root)
+    if args.live and not config.live_mode:
+        raise SystemExit("--live cần LLM_PROVIDER + API key trong .env và LAB_FORCE_OFFLINE khác 1.")
+    standard = load_conversations(root / "lab/raw-data/conversations.json")
+    stress = load_conversations(root / "lab/raw-data/advanced_long_context.json")
+
+    mode = f"live ({config.model.provider}/{config.model.model_name})" if args.live else "offline"
+    print(f"# Day18 memory benchmark — mode: {mode}")
+    print(
+        f"compact_threshold_tokens={config.compact_threshold_tokens}, "
+        f"compact_keep_messages={config.compact_keep_messages}, "
+        f"confidence_threshold={config.confidence_threshold}\n"
+    )
+    run_suite("Standard benchmark", standard, config, live=args.live)
+    run_suite("Long-context stress benchmark", stress, config, live=args.live)
+    print(
+        "Quality = 3×recall + 1 (≤60 từ) + 1 (không rào đón); token ước lượng = ceil(ký tự/4), "
+        "không phải hóa đơn API."
+    )
 
 
 if __name__ == "__main__":
