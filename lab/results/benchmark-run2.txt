@@ -1,0 +1,18 @@
+# Day18 memory benchmark — mode: offline
+compact_threshold_tokens=600, compact_keep_messages=4, confidence_threshold=0.7
+
+## Standard benchmark (10 conversation, 101 lượt, 14 câu recall)
+
+| Agent    |   Agent tokens only |   Prompt tokens processed |   Cross-session recall |   Response quality |   Memory growth (bytes) |   Compactions |
+|----------|---------------------|---------------------------|------------------------|--------------------|-------------------------|---------------|
+| Baseline |                2250 |                     10054 |                      0 |             1      |                       0 |             0 |
+| Advanced |                2440 |                     22852 |                      1 |             4.9286 |                     651 |             0 |
+
+## Long-context stress benchmark (1 conversation, 16 lượt, 3 câu recall)
+
+| Agent    |   Agent tokens only |   Prompt tokens processed |   Cross-session recall |   Response quality |   Memory growth (bytes) |   Compactions |
+|----------|---------------------|---------------------------|------------------------|--------------------|-------------------------|---------------|
+| Baseline |                2611 |                     21872 |                      0 |             1      |                       0 |             0 |
+| Advanced |                2746 |                      9381 |                      1 |             4.3333 |                     564 |            11 |
+
+Quality = 3×recall + 1 (≤60 từ) + 1 (không rào đón); token ước lượng = ceil(ký tự/4), không phải hóa đơn API.
